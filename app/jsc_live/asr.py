@@ -37,6 +37,9 @@ VIDEO_CREDITS = ("ご視聴ありがとうございました", "ご清聴あり�
 # Phrases people really do say: dropped only on short or quiet clips.
 NOISY_PHRASES = ("おやすみなさい", "感谢观看", "謝謝觀看", "订阅")
 STOCK_PHRASES = VIDEO_CREDITS + NOISY_PHRASES
+# Video-site phrases Whisper writes on noise even in the middle of real speech (D-055): only the
+# phrase is cut out, so 「ありがとうございます。次回予告」 keeps 「ありがとうございます。」.
+INVENTED_PHRASES = re.compile(r"(?:次回予告[、。,.!！\s]*)+")
 # Previous recognized sentences given to Whisper as earlier text (D-052). Without them a short
 # clip has no context: in a 46-minute interview replay 28 of 505 clips came out as 「Oh...」 /
 # 「Uh...」; with the last 2 sentences (at most 80 chars) most became the right Japanese.
@@ -59,6 +62,11 @@ def looks_like_noise_phrase(text: str, audio: np.ndarray) -> bool:
     seconds = len(audio) / 16000
     level = 20 * np.log10(float(np.sqrt(np.mean(np.square(audio), dtype=np.float64))) + 1e-9) if len(audio) else -100.0
     return seconds < NOISE_MAX_SECONDS or level < NOISE_MAX_DB
+
+
+def strip_invented(text: str) -> str:
+    """The text without phrases Whisper invents on noise (D-055)."""
+    return INVENTED_PHRASES.sub("", text).strip()
 
 
 def copies_prompt(text: str, prompt: str) -> bool:
@@ -126,7 +134,8 @@ class Transcriber:
         if prompt and copies_prompt(text, prompt):
             # A noise clip given earlier text tends to echo it; decide that clip without it.
             text = self._decode(padded, lang, final, None)
-        dropped = "noise phrase" if final and looks_like_noise_phrase(text, audio) else ""
+        raw, text = text, strip_invented(text)
+        dropped = "noise phrase" if final and ((raw and not text) or looks_like_noise_phrase(text, audio)) else ""
         if final and text and not dropped:
             self.recent.append(text)
         return AsrResult("" if dropped else text, time.perf_counter() - start, len(audio) / 16000,
